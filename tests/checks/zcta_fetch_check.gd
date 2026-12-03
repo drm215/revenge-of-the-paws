@@ -75,6 +75,7 @@ func _screen(c: Campaign) -> MapScreen:
 ## As on a device that has never fetched any.
 func _forget_outlines() -> void:
 	ZctaDB._shards.clear()
+	Campaign._outline_cache.clear()  # (decoded outlines kept from earlier maps)
 	var folder := "user://zcta/%d" % ZctaDB.VERSION
 	for f in DirAccess.get_files_at(folder):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(folder + "/" + f))
@@ -103,6 +104,7 @@ func _run() -> void:
 	ZctaDB.use_bundled = false
 	ZctaDB.base_url = _url
 	ZctaDB._shards.clear()
+	Campaign._outline_cache.clear()  # (decoded outlines kept from earlier maps)
 	var c := Campaign.create(_profile())
 	_check(_outlined(c) == 0, "on the web, a new map starts without outlines")
 	var wanted := c.missing_outlines()
@@ -149,6 +151,7 @@ func _run() -> void:
 	# Next time, even after a restart: no network at all.
 	await _post("/_slow", {"zcta_fails": true})
 	ZctaDB._shards.clear()
+	Campaign._outline_cache.clear()  # (decoded outlines kept from earlier maps)
 	before = await _gets()
 	var again := Campaign.create(_profile())
 	_check(_outlined(again) == _outlined(whole), "a restart reads them from this device")
@@ -160,6 +163,7 @@ func _run() -> void:
 	file.store_string("broken")
 	file = null
 	ZctaDB._shards.clear()
+	Campaign._outline_cache.clear()  # (decoded outlines kept from earlier maps)
 	var damaged := Campaign.create(_profile())
 	_check(wanted[0] in damaged.missing_outlines(), "a damaged copy counts as missing")
 	_check(await ZctaDB.download(wanted[0], root), "and is fetched again")

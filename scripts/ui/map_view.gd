@@ -83,6 +83,9 @@ var _wave_front := HOME
 var _wave_body := OWNED
 var _wave_was := ATTACKABLE  # how the territory looks until the tide reaches it
 var _pan_tween: Tween
+## The last map's geometry (rings, triangles, bounds, draw order), kept for the next map screen: it
+## only changes when the map grows or its outlines arrive, and triangulating a big map is slow.
+static var _geometry_cache := {}
 
 
 func _init() -> void:
@@ -374,6 +377,27 @@ func refresh() -> void:
 		layer.queue_redraw()
 
 
+## Picks a territory: only its outline and the names change, so the map itself isn't redrawn.
+func select(i: int) -> void:
+	selected = i
+	_pulse.queue_redraw()
+	_labels.queue_redraw()
+
+
+## Teammates' pings changed: they're outlines on the glow layer, so the map itself isn't redrawn.
+func set_pings(fresh: Dictionary) -> void:
+	if fresh == pings:
+		return
+	pings = fresh
+	_pinged.clear()
+	if campaign:
+		for i in campaign.territories.size():
+			if pings.has(campaign.territories[i].id):
+				_pinged.append(i)
+	_outlines_pulse = not (_lairs.is_empty() and _warlord_lands.is_empty() and _pinged.is_empty() and _nests.is_empty())
+	_pulse.queue_redraw()
+
+
 ## Land you can attack shades from pale (the lowest level in reach) to dark (the highest).
 func _update_shades() -> void:
 	_shades.clear()
@@ -422,6 +446,13 @@ func _fit() -> void:
 func _build_geometry() -> void:
 	if _parts.size() == campaign.territories.size():
 		return
+	var key := _geometry_key()
+	if _geometry_cache.get("key", "") == key:
+		_parts = (_geometry_cache.parts as Array).duplicate()  # (shallow: the rings themselves are shared, never changed)
+		_bboxes.assign(_geometry_cache.bboxes)
+		_full_bounds = _geometry_cache.full_bounds
+		_draw_order.assign(_geometry_cache.draw_order)
+		return
 	_parts.clear()
 	_bboxes.clear()
 	_full_bounds = Rect2(campaign.territories[0].site, Vector2.ZERO)
@@ -440,6 +471,17 @@ func _build_geometry() -> void:
 	_draw_order.assign(range(campaign.territories.size()))
 	_draw_order.sort_custom(func(a: int, b: int) -> bool:
 		return campaign.territories[a].area > campaign.territories[b].area)
+	_geometry_cache = {"key": key, "parts": _parts.duplicate(), "bboxes": _bboxes.duplicate(), "full_bounds": _full_bounds,
+		"draw_order": _draw_order.duplicate()}
+
+
+## What the geometry is built from: which map, its territories in order, and how many outlines are in.
+func _geometry_key() -> String:
+	var rings := 0
+	for t in campaign.territories:
+		rings += t.parts.size()
+	var last: Territory = campaign.territories[-1]
+	return "%s|%d|%s|%d" % [campaign._key, campaign.territories.size(), last.id, rings]
 
 
 func _view_scale() -> float:

@@ -68,6 +68,15 @@ var _home_names := {}  # team: home index -> its member's short name
 var _home_of := {}  # team: account id -> home index
 var _slot := {}  # ZIP area index -> territory index
 var _area_of: Array[int] = []  # territory index -> ZIP area index
+## Kept up to date as land is added, so a revealed batch only looks at its own new areas (replaying
+## hundreds of them on load was scanning the whole map for each one):
+var _name_slots := {}  # territory name -> indices with that name (labels by ZIP when shared)
+var _recruits_placed := {}  # animal id -> true once a survivor of it is on the map (never removed)
+var _dungeon_at := {}  # dungeon region -> territory index
+## Decoded, projected outlines by ZIP area, for this map's projection: rebuilding the same map (a
+## teammate's move, coming back to it) doesn't decode them again.
+static var _outline_cache := {}
+static var _outline_origin := Vector2.INF
 var _linked := {}  # cache of supplied(); cleared whenever ownership changes
 
 
@@ -1183,6 +1192,7 @@ func _place_recruits(p: Profile) -> void:
 		var pick: String = options[rng.randi_range(0, options.size() - 1)]
 		territories[i].recruit = pick
 		placed[pick] = true
+		_recruits_placed[pick] = true
 
 
 ## ZIP maps: a legend's lair is the real ZIP area of its hometown, and only once the map reaches
@@ -1249,6 +1259,7 @@ func _place_dungeons(first: int) -> void:
 					best = i
 			if best >= 0:
 				territories[best].dungeon = profile.region
+				_dungeon_at[profile.region] = best
 		return
 	for region: String in GameData.DUNGEONS:
 		if dungeon_territory(region) >= 0 or not GameData.DUNGEONS[region].has("lat"):
@@ -1269,14 +1280,12 @@ func _place_dungeons(first: int) -> void:
 					at = n
 		if at >= 0:
 			territories[at].dungeon = region
+			_dungeon_at[region] = at
 
 
 ## The territory with `region`'s dungeon on this map, or -1.
 func dungeon_territory(region: String) -> int:
-	for i in territories.size():
-		if territories[i].dungeon == region:
-			return i
-	return -1
+	return int(_dungeon_at.get(region, -1))
 
 
 static func dungeon_area(region: String) -> int:
@@ -1455,6 +1464,12 @@ func _add_areas(indices: Array[int]) -> void:
 
 
 func _read_outline(t: Territory, idx: int) -> void:
+	if _outline_origin != _origin:
+		_outline_cache.clear()
+		_outline_origin = _origin
+	if _outline_cache.has(idx):
+		t.parts.assign(_outline_cache[idx])
+		return
 	for ring in ZctaDB.parts(idx):
 		var projected := PackedVector2Array()
 		for p in ring:
@@ -1463,6 +1478,8 @@ func _read_outline(t: Territory, idx: int) -> void:
 				projected.append(q)
 		if projected.size() >= 3:
 			t.parts.append(projected)
+	if not t.parts.is_empty():  # (an outline file not here yet: ask again later)
+		_outline_cache[idx] = t.parts.duplicate()
 
 
 ## The outline files this map is still waiting for (only its drawing needs them).
@@ -1483,12 +1500,27 @@ func fill_outlines() -> void:
 
 ## Big cities have many ZIPs with the same town name; label those by ZIP instead.
 func _relabel() -> void:
-	var name_counts := {}
-	for t in territories:
-		name_counts[t.name] = name_counts.get(t.name, 0) + 1
+	_name_slots.clear()
 	for i in territories.size():
-		var t := territories[i]
-		t.label = t.id if name_counts[t.name] > 1 and i not in homes else t.name
+		(_name_slots.get_or_add(territories[i].name, []) as Array).append(i)
+	for i in territories.size():
+		_label(i)
+
+
+## Labels for territories added from `first` on, and for those already here that now share a name.
+func _relabel_new(first: int) -> void:
+	var touched := {}
+	for i in range(first, territories.size()):
+		(_name_slots.get_or_add(territories[i].name, []) as Array).append(i)
+		touched[territories[i].name] = true
+	for name: String in touched:
+		for i: int in _name_slots[name]:
+			_label(i)
+
+
+func _label(i: int) -> void:
+	var t := territories[i]
+	t.label = t.id if (_name_slots[t.name] as Array).size() > 1 and i not in homes else t.name
 
 
 ## Liberating an edge territory reveals the ZIP areas beyond it. Returns text for the event log.
@@ -1518,7 +1550,7 @@ func _apply_batch(codes: Array) -> Array[String]:
 			indices.append(idx)
 	var first_new := territories.size()
 	_add_areas(indices)
-	_relabel()
+	_relabel_new(first_new)
 	for i in range(first_new, territories.size()):
 		territories[i].threat = _threat_at(territories[i].site)
 		territories[i].met_level = profile.strongest_pack_level()
@@ -1533,10 +1565,7 @@ func _place_frontier_lairs(first_new: int) -> Array[String]:
 
 
 func _place_frontier_extras(first_new: int) -> void:
-	var placed := {}
-	for t in territories:
-		if t.recruit != "":
-			placed[t.recruit] = true
+	var placed := _recruits_placed
 	var starters := _starters()
 	for i in range(first_new, territories.size()):
 		var t := territories[i]
